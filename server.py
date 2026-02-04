@@ -23,7 +23,6 @@ class BrowserModuleServer(BaseModuleServer):
     def __init__(
         self,
         config: dict[str, Any],
-        ollama_client: Any = None,
         rag_ingest_callback: Callable[[str, str], None] | None = None,
         host: str = "localhost",
         port: int = 8003,
@@ -37,7 +36,6 @@ class BrowserModuleServer(BaseModuleServer):
             api_key=api_key,
         )
         self._config = config
-        self._ollama_client = ollama_client
         self._rag_ingest_callback = rag_ingest_callback
         self._service: BrowserService | None = None
         self._setup_endpoints()
@@ -53,47 +51,20 @@ class BrowserModuleServer(BaseModuleServer):
                     return r
                 data = await request.json()
 
-                # Support both "utterance" (for full processing) and "intent" (for pre-parsed)
+                # Standalone server accepts only pre-parsed intent (core does utterance -> intent).
                 if "utterance" in data:
-                    # Full utterance - parse intent first (requires LLM)
-                    if self._ollama_client is None:
-                        return self._error_response(
-                            status.HTTP_400_BAD_REQUEST,
-                            "invalid_request",
-                            "LLM client required for utterance parsing",
-                        )
-                    from llm.prompts import (
-                        build_browse_intent_prompts,
-                        build_web_mode_prompts,
-                        parse_browse_intent,
-                        parse_web_mode_command,
-                    )
-
-                    utterance = data.get("utterance", "")
-                    web_mode_system_prompt = (self._config.get("llm") or {}).get(
-                        "web_mode_system_prompt"
-                    )
-                    if web_mode_system_prompt:
-                        browse_system, browse_user = build_web_mode_prompts(
-                            utterance, system_prompt=web_mode_system_prompt
-                        )
-                        raw = self._ollama_client.generate(browse_user, browse_system)
-                        intent = parse_web_mode_command(raw)
-                    else:
-                        browse_system, browse_user = build_browse_intent_prompts(
-                            utterance
-                        )
-                        raw = self._ollama_client.generate(browse_user, browse_system)
-                        intent = parse_browse_intent(raw)
-                elif "intent" in data:
-                    # Pre-parsed intent
-                    intent = data.get("intent", {})
-                else:
                     return self._error_response(
                         status.HTTP_400_BAD_REQUEST,
                         "invalid_request",
-                        "utterance or intent required",
+                        "Send pre-parsed intent from talkie-core; utterance parsing is core's responsibility.",
                     )
+                if "intent" not in data:
+                    return self._error_response(
+                        status.HTTP_400_BAD_REQUEST,
+                        "invalid_request",
+                        "intent required",
+                    )
+                intent = data.get("intent", {})
 
                 result = self._service.execute(
                     intent,
@@ -162,28 +133,13 @@ def main() -> None:
     args = parser.parse_args()
 
     # Load config
-    from config import load_config, resolve_internal_service_url
+    from config import load_config
 
     config = load_config()
-    consul_cfg = (config.get("infrastructure") or {}).get("consul") or {}
 
-    # Create Ollama client for intent parsing (resolve via Consul if *.service.consul)
-    ollama_cfg = config.get("ollama", {})
-    base_url = resolve_internal_service_url(
-        ollama_cfg.get("base_url", "http://localhost:11434"), consul_cfg
-    )
-    from llm.client import OllamaClient
-
-    ollama_client = OllamaClient(
-        base_url=base_url,
-        model_name=ollama_cfg.get("model_name", "mistral"),
-        options=ollama_cfg.get("options"),
-    )
-
-    # Create and run server
+    # Create and run server (core sends pre-parsed intent; no LLM in module)
     server = BrowserModuleServer(
         config=config,
-        ollama_client=ollama_client,
         host=args.host,
         port=args.port,
         api_key=args.api_key,

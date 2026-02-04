@@ -1,0 +1,8 @@
+---
+description: Module self-containment; no imports from talkie-core app, llm, or persistence
+alwaysApply: true
+---
+
+# Modular design (browser module)
+
+This repo is a **module**. It must be self-contained: only use the **SDK** (and its own code). Do **not** import from `app`, `llm`, or `persistence` of talkie-core. When the module runs as a standalone server, it accepts only **pre-parsed intent**; core is responsible for utterance-to-intent (LLM). The module exposes an HTTP API that core calls with `intent`. Clients must not send `utterance` to the standalone server; they should use talkie-core to parse intent and send `intent`.
